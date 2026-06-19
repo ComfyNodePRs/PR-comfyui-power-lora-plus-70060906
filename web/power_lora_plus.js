@@ -21,6 +21,106 @@ function loadLoraList() {
   return LORA_LIST_PROMISE;
 }
 
+// ---- folder-aware lora picker ---------------------------------------------
+function groupLorasByFolder(names, filter) {
+  const f = (filter || "").toLowerCase();
+  const groups = new Map();
+  for (const raw of names || []) {
+    const name = String(raw).replace(/\\/g, "/");
+    if (f && !name.toLowerCase().includes(f)) continue;
+    const i = name.lastIndexOf("/");
+    const dir = i >= 0 ? name.slice(0, i) : "";
+    const base = i >= 0 ? name.slice(i + 1) : name;
+    if (!groups.has(dir)) groups.set(dir, []);
+    groups.get(dir).push({ name: raw, base });
+  }
+  const dirs = [...groups.keys()].sort((a, b) => a.localeCompare(b));
+  return dirs.map((dir) => ({
+    dir: dir === "" ? "(root)" : dir,
+    items: groups.get(dir).sort((a, b) => a.base.localeCompare(b.base)),
+  }));
+}
+
+function ensurePickerStyle() {
+  if (document.getElementById("plp-picker-style")) return;
+  const s = document.createElement("style");
+  s.id = "plp-picker-style";
+  s.textContent = `
+    .plp-pick{position:fixed;z-index:10000;background:var(--comfy-menu-bg,#202020);
+      border:1px solid #555;border-radius:6px;box-shadow:0 6px 24px rgba(0,0,0,.5);
+      font:12px sans-serif;color:#ddd;display:flex;flex-direction:column;overflow:hidden;}
+    .plp-pick input{margin:6px;padding:5px 7px;background:#111;border:1px solid #444;
+      border-radius:4px;color:#eee;outline:none;}
+    .plp-pick .plp-list{overflow:auto;max-height:320px;}
+    .plp-pick .plp-grp{padding:3px 8px;font-size:10px;letter-spacing:.04em;
+      color:#7bd;background:rgba(255,255,255,.04);position:sticky;top:0;}
+    .plp-pick .plp-it{padding:4px 14px;cursor:pointer;white-space:nowrap;}
+    .plp-pick .plp-it:hover,.plp-pick .plp-it.sel{background:var(--comfy-input-bg,#3a3a55);}
+    .plp-pick .plp-empty{padding:10px 14px;opacity:.6;}`;
+  document.head.appendChild(s);
+}
+
+let PLP_PICKER = null;
+function closeLoraPicker() {
+  if (PLP_PICKER) { PLP_PICKER.remove(); PLP_PICKER = null; }
+  document.removeEventListener("mousedown", onPickerOutside, true);
+  document.removeEventListener("keydown", onPickerKey, true);
+}
+function onPickerOutside(e) {
+  if (PLP_PICKER && !PLP_PICKER.contains(e.target)) closeLoraPicker();
+}
+function onPickerKey(e) { if (e.key === "Escape") closeLoraPicker(); }
+
+function openLoraPicker(anchor, current, onPick) {
+  closeLoraPicker();
+  ensurePickerStyle();
+  const pop = document.createElement("div");
+  pop.className = "plp-pick";
+  const search = document.createElement("input");
+  search.placeholder = "Search LoRA…";
+  const list = document.createElement("div");
+  list.className = "plp-list";
+  pop.append(search, list);
+  document.body.appendChild(pop);
+  PLP_PICKER = pop;
+
+  const r = anchor.getBoundingClientRect();
+  const w = Math.max(r.width, 280);
+  pop.style.left = Math.min(r.left, window.innerWidth - w - 8) + "px";
+  pop.style.top = r.bottom + 2 + "px";
+  pop.style.width = w + "px";
+
+  function build(filter) {
+    list.innerHTML = "";
+    const groups = groupLorasByFolder(LORA_LIST || [], filter);
+    if (!groups.length) {
+      const e = document.createElement("div");
+      e.className = "plp-empty"; e.textContent = "No matches";
+      list.appendChild(e); return;
+    }
+    for (const g of groups) {
+      const h = document.createElement("div");
+      h.className = "plp-grp"; h.textContent = "📁 " + g.dir;
+      list.appendChild(h);
+      for (const it of g.items) {
+        const row = document.createElement("div");
+        row.className = "plp-it" + (it.name === current ? " sel" : "");
+        row.textContent = it.base;
+        row.title = it.name;
+        row.onclick = () => { onPick(it.name); closeLoraPicker(); };
+        list.appendChild(row);
+      }
+    }
+  }
+  search.oninput = () => build(search.value.trim());
+  build("");
+  setTimeout(() => search.focus(), 0);
+  setTimeout(() => {
+    document.addEventListener("mousedown", onPickerOutside, true);
+    document.addEventListener("keydown", onPickerKey, true);
+  }, 0);
+}
+
 function parseCfg(s) {
   if (!s || typeof s !== "string") return { ...DEFAULT };
   try {
@@ -78,8 +178,10 @@ app.registerExtension({
           .plp-btn:hover{border-color:#777;}
           .plp-rows{display:flex;flex-direction:column;gap:3px;}
           .plp-row{display:flex;align-items:center;gap:5px;}
-          .plp-row select{flex:1;min-width:0;background:var(--comfy-input-bg,#222);
-            color:inherit;border:1px solid #444;border-radius:4px;padding:2px 4px;height:22px;}
+          .plp-lora{flex:1;min-width:0;background:var(--comfy-input-bg,#222);color:inherit;
+            border:1px solid #444;border-radius:4px;padding:0 6px;height:22px;line-height:22px;
+            overflow:hidden;white-space:nowrap;text-overflow:ellipsis;cursor:pointer;box-sizing:border-box;}
+          .plp-lora:hover{border-color:#777;}
           .plp-row input[type=number]{width:50px;background:var(--comfy-input-bg,#222);
             color:inherit;border:1px solid #444;border-radius:4px;padding:2px 3px;height:22px;}
           .plp-x{cursor:pointer;opacity:.6;border:none;background:none;color:inherit;font-size:14px;}
@@ -118,29 +220,30 @@ app.registerExtension({
         on.disabled = !editable;
         on.onchange = () => { cfg.loras[idx].on = on.checked; setOwn(cfg); };
 
-        const sel = document.createElement("select");
-        const names = LORA_LIST || [];
-        const opts = names.includes(row.lora) ? names : [row.lora, ...names];
-        for (const n of opts) {
-          const o = document.createElement("option");
-          o.value = n; o.textContent = n; if (n === row.lora) o.selected = true;
-          sel.appendChild(o);
-        }
-        sel.disabled = !editable;
-        sel.onchange = () => { cfg.loras[idx].lora = sel.value; setOwn(cfg); };
+        const lora = document.createElement("div");
+        lora.className = "plp-lora";
+        lora.textContent = row.lora || "(click to choose LoRA)";
+        lora.title = row.lora || "click to choose LoRA";
+        if (editable)
+          lora.onclick = () =>
+            openLoraPicker(lora, row.lora, (picked) => {
+              cfg.loras[idx].lora = picked;
+              setOwn(cfg);
+              render();
+            });
 
         const s1 = document.createElement("input");
         s1.type = "number"; s1.step = "0.05"; s1.value = row.strength ?? 1.0;
-        s1.title = "model strength"; s1.disabled = !editable;
+        s1.title = "model strength (left)"; s1.disabled = !editable;
         s1.onchange = () => { cfg.loras[idx].strength = parseFloat(s1.value) || 0; setOwn(cfg); };
 
-        el.append(on, sel, s1);
+        el.append(on, lora, s1);
 
         if (cfg.mode === "separate") {
           const s2 = document.createElement("input");
           s2.type = "number"; s2.step = "0.05";
           s2.value = row.strengthTwo ?? row.strength ?? 1.0;
-          s2.title = "clip strength"; s2.disabled = !editable;
+          s2.title = "clip strength (right)"; s2.disabled = !editable;
           s2.onchange = () => { cfg.loras[idx].strengthTwo = parseFloat(s2.value) || 0; setOwn(cfg); };
           el.append(s2);
         }

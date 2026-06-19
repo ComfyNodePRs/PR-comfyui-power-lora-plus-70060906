@@ -8,9 +8,12 @@ the same LoRAs.
 ## Features
 
 - **On-node row editor** — add/remove LoRA rows, per-row **enable** toggle, a
-  LoRA dropdown, and a **strength** field.
-- **Single ↔ Separate strengths** — one strength (model = clip) or two (model +
-  a separate clip strength), toggled per node.
+  **folder-grouped search picker** (click the LoRA field → type to filter,
+  organized by subfolder like rgthree), and a **strength** field.
+- **Single ↔ Separate strengths** — one strength (model = clip) or two, toggled
+  per node. In a row, the **left** number is the **model** strength and the
+  **right** number is the **clip** strength (the right box shows only in
+  Separate mode).
 - **Sync two loaders** — wire one node's `lora_config` **output** into another's
   `lora_config` **input**:
   - the follower's UI **live-mirrors** the master as you edit (read-only,
